@@ -5,72 +5,78 @@ import SwiftUI
 @MainActor
 public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it be converted to "SwiftUI struct"?
     MenuBarExtra {
-        let shortIdentification = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitShortHash)"
-        let identification      = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitHash)"
-        Text(shortIdentification)
-        Button("Copy to clipboard") { identification.copyToClipboard() }
-            .keyboardShortcut("C", modifiers: .command)
-        Divider()
-
-        if viewModel.axPermissionStatus == .granted {
-            if let token: RunSessionGuard = .isServerEnabled, viewModel.lastReloadConfigContainedWarnings {
-                Button {
-                    Task.startUnstructured {
-                        try await runLightSession(.menuBarButton, token) {
-                            let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).copy(\.warningsAsErrors, true)
-                            _ = await reloadConfig_nonCancellable(args: args)
-                        }
-                    }
-                } label: {
-                    Label("Config contains warnings...", systemImage: "exclamationmark.triangle.fill")
-                }
-                Divider()
+        VStack(alignment: .leading, spacing: 2) {
+            let shortIdentification = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitShortHash)"
+            let identification      = "\(aeroSpaceAppName) v\(aeroSpaceAppVersion) \(gitHash)"
+            HStack {
+                Text(shortIdentification).foregroundStyle(Color.secondary)
+                Spacer()
+                Button { identification.copyToClipboard() } label: { Image(systemName: "doc.on.doc") }
+                    .keyboardShortcut("C", modifiers: .command)
+                    .help("Copy version to clipboard")
+                    .fixedSize()
             }
-            if let token: RunSessionGuard = .isServerEnabled {
-                Text("Workspaces:")
-                ForEach(viewModel.workspaces, id: \.name) { workspace in
+            .padding(.horizontal, 6)
+            Divider()
+
+            if viewModel.axPermissionStatus == .granted {
+                if let token: RunSessionGuard = .isServerEnabled, viewModel.lastReloadConfigContainedWarnings {
                     Button {
                         Task.startUnstructured {
-                            try await runLightSession(.menuBarButton, token) { _ = Workspace.get(byName: workspace.name).focusWorkspace() }
+                            try await runLightSession(.menuBarButton, token) {
+                                let args: ReloadConfigCmdArgs = ReloadConfigCmdArgs(rawArgs: []).copy(\.warningsAsErrors, true)
+                                _ = await reloadConfig_nonCancellable(args: args)
+                            }
                         }
                     } label: {
-                        Toggle(isOn: .constant(workspace.isFocused)) {
-                            Text(workspace.name + workspace.suffix).font(.system(.body, design: .monospaced))
-                        }
+                        Label("Config contains warnings...", systemImage: "exclamationmark.triangle.fill")
+                    }
+                    Divider()
+                }
+                if let token: RunSessionGuard = .isServerEnabled {
+                    Text("Workspaces").font(.caption).foregroundStyle(Color.secondary).padding(.horizontal, 6)
+                    TreeMenuView(token: token).environmentObject(viewModel)
+                    Divider()
+                }
+                Button {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
+                    viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text("Sponsor AeroSpace on GitHub")
+                        Text(viewModel.sponsorshipMessage).font(.caption).foregroundStyle(Color.secondary)
                     }
                 }
                 Divider()
-            }
-            Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
-                viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
-            } label: {
-                Text("Sponsor AeroSpace on GitHub")
-                Text(viewModel.sponsorshipMessage)
-            }
-            Divider()
-            Button(viewModel.isEnabled ? "Disable" : "Enable") {
-                Task.startUnstructured {
-                    try await runLightSession(.menuBarButton, .forceRun) {
-                        _ = await EnableCommand(args: EnableCmdArgs(rawArgs: [], targetState: .toggle))
-                            .run(.defaultEnv, .emptyStdin)
+                Button(viewModel.isEnabled ? "Disable" : "Enable") {
+                    Task.startUnstructured {
+                        try await runLightSession(.menuBarButton, .forceRun) {
+                            _ = await EnableCommand(args: EnableCmdArgs(rawArgs: [], targetState: .toggle))
+                                .run(.defaultEnv, .emptyStdin)
+                        }
                     }
+                }.keyboardShortcut("E", modifiers: .command)
+                getExperimentalUISettingsMenu(viewModel: viewModel)
+                    .menuStyle(.borderlessButton)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                openConfigButton()
+                reloadConfigButton(warningsAsErrors: false)
+            } else {
+                Button("AeroSpace requires accessibility permission to move windows") {
+                    viewModel.axPermissionStatus = .waitingWithPrompt
                 }
-            }.keyboardShortcut("E", modifiers: .command)
-            getExperimentalUISettingsMenu(viewModel: viewModel)
-            openConfigButton()
-            reloadConfigButton(warningsAsErrors: false)
-        } else {
-            Button("AeroSpace requires accessibility permission to move windows") {
-                viewModel.axPermissionStatus = .waitingWithPrompt
             }
+            Button("Quit \(aeroSpaceAppName)") {
+                Task.startUnstructured {
+                    terminationHandler?.beforeTermination()
+                    terminateApp()
+                }
+            }.keyboardShortcut("Q", modifiers: .command)
         }
-        Button("Quit \(aeroSpaceAppName)") {
-            Task.startUnstructured {
-                terminationHandler?.beforeTermination()
-                terminateApp()
-            }
-        }.keyboardShortcut("Q", modifiers: .command)
+        .buttonStyle(MenuRowButtonStyle())
+        .padding(6)
+        .frame(width: 380)
     } label: {
         switch (viewModel.axPermissionStatus, viewModel.isEnabled) {
             case (.granted, true):
@@ -83,6 +89,33 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 Image(systemName: "exclamationmark.triangle.fill")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
+        }
+    }
+    .menuBarExtraStyle(.window)
+}
+
+/// Makes buttons in the `.window` style menu bar extra look like menu items
+struct MenuRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        MenuRow(configuration: configuration)
+    }
+
+    private struct MenuRow: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(isHovered || configuration.isPressed ? Color.accentColor.opacity(0.8) : Color.clear),
+                )
+                .foregroundStyle(isHovered || configuration.isPressed ? Color.white : Color.primary)
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
         }
     }
 }

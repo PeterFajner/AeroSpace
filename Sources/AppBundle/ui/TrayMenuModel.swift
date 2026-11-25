@@ -15,6 +15,9 @@ public final class TrayMenuModel: ObservableObject {
     @Published var sponsorshipMessage: String = sponsorshipPrompts.randomElement().orDie()
     @Published var lastReloadConfigContainedWarnings: Bool = false
     @Published var axPermissionStatus: AxPermissionStatus = .waitingWithPrompt
+    @Published var workspaceTrees: [WorkspaceTreeViewModel] = []
+    /// Window titles are fetched lazily via AX API, see ``refreshTreeWindowTitles``
+    @Published var windowTitles: [UInt32: String] = [:]
 }
 
 enum AxPermissionStatus: Equatable {
@@ -68,6 +71,7 @@ enum AxPermissionStatus: Equatable {
         items.insert(mode, at: 0)
     }
     TrayMenuModel.shared.trayItems = items
+    TrayMenuModel.shared.workspaceTrees = Workspace.all.map { $0.toTreeViewModel(focus: focus) }
 }
 
 struct WorkspaceViewModel: Hashable {
