@@ -67,8 +67,14 @@ struct TreeMenuView: View {
                 Text("visible").font(.caption).foregroundStyle(Color.secondary)
             }
             Spacer(minLength: 8)
-            if !workspace.root.children.isEmpty, case .container(let orientation, let layout) = workspace.root.kind {
-                layoutMenu(containerId: workspace.root.id, orientation: orientation, layout: layout)
+            if !workspace.isEffectivelyEmpty, case .container(let orientation, let layout) = workspace.root.kind {
+                let isFloating = workspace.root.children.isEmpty
+                layoutMenu(
+                    current: isFloating ? nil : (orientation, layout),
+                    isFloating: isFloating,
+                    select: { layout, orientation in run { setTreeContainerLayout(workspace.root.id, layout: layout, orientation: orientation) } },
+                    toggleFloating: { run { await toggleTreeWorkspaceFloating(workspace.name) } },
+                )
             }
         }
         .modifier(TreeRowChrome(
@@ -94,15 +100,39 @@ struct TreeMenuView: View {
                         Text(title).lineLimit(1).truncationMode(.tail).foregroundStyle(Color.secondary)
                     }
                     Spacer(minLength: 8)
-                    if isFloating {
+                    if isFloating && !isInFloatGroup(node) {
                         Text("floating").font(.caption).foregroundStyle(Color.secondary)
                     }
+                    Button {
+                        run { await toggleTreeWindowFloating(windowId) }
+                    } label: {
+                        Image(systemName: isFloating ? "rectangle.split.2x1" : "macwindow.on.rectangle")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Color.secondary)
+                    .help(isFloating ? "Tile window" : "Float window")
                 case .container(let orientation, let layout):
                     Image(systemName: layoutSymbol(orientation, layout))
                         .frame(width: 16)
                     Text(layoutTitle(orientation, layout)).foregroundStyle(Color.secondary)
                     Spacer(minLength: 8)
-                    layoutMenu(containerId: node.id, orientation: orientation, layout: layout)
+                    layoutMenu(
+                        current: (orientation, layout),
+                        isFloating: false,
+                        select: { layout, orientation in run { setTreeContainerLayout(node.id, layout: layout, orientation: orientation) } },
+                        toggleFloating: { run { floatTreeContainer(node.id) } },
+                    )
+                case .floatGroup(let orientation, let layout):
+                    Image(systemName: "macwindow.on.rectangle")
+                        .frame(width: 16)
+                    Text("Floating · " + layoutTitle(orientation, layout).lowercased()).foregroundStyle(Color.secondary)
+                    Spacer(minLength: 8)
+                    layoutMenu(
+                        current: nil,
+                        isFloating: true,
+                        select: { layout, orientation in run { await tileTreeFloatGroup(node.id, layout: layout, orientation: orientation) } },
+                        toggleFloating: { run { await tileTreeFloatGroup(node.id) } },
+                    )
             }
         }
         .modifier(TreeRowChrome(
@@ -117,9 +147,11 @@ struct TreeMenuView: View {
                     run { focusTreeWindow(windowId) }
                 case .container(let orientation, let layout):
                     run { setTreeContainerLayout(node.id, layout: layout, orientation: orientation.opposite) }
+                case .floatGroup:
+                    break
             }
         }
-        .gesture(dragGesture(node.id), including: node.isFloatingWindow ? .none : .all)
+        .gesture(dragGesture(node.id), including: node.isFloatGroup ? .none : .all)
     }
 
     private func indentGuides(_ depth: Int) -> some View {
@@ -147,19 +179,30 @@ struct TreeMenuView: View {
         .frame(width: 16, height: 16)
     }
 
-    private func layoutMenu(containerId: ObjectIdentifier, orientation: Orientation, layout: Layout) -> some View {
+    private func layoutMenu(
+        current: (Orientation, Layout)?,
+        isFloating: Bool,
+        select: @escaping (Layout, Orientation) -> Void,
+        toggleFloating: @escaping () -> Void,
+    ) -> some View {
         Menu {
             ForEach(allLayouts, id: \.title) { option in
                 Button {
-                    run { setTreeContainerLayout(containerId, layout: option.layout, orientation: option.orientation) }
+                    select(option.layout, option.orientation)
                 } label: {
-                    Toggle(isOn: .constant(option.layout == layout && option.orientation == orientation)) {
+                    Toggle(isOn: .constant(current.map { $0 == option.orientation && $1 == option.layout } == true)) {
                         Label(option.title, systemImage: layoutSymbol(option.orientation, option.layout))
                     }
                 }
             }
+            Divider()
+            Button(action: toggleFloating) {
+                Toggle(isOn: .constant(isFloating)) {
+                    Label("Floating", systemImage: "macwindow.on.rectangle")
+                }
+            }
         } label: {
-            Image(systemName: layoutSymbol(orientation, layout))
+            Image(systemName: current.map { layoutSymbol($0, $1) } ?? "macwindow.on.rectangle")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -196,7 +239,10 @@ struct TreeMenuView: View {
                 dragged = nil
                 dropTarget = nil
                 if let target {
-                    run { performTreeDrop(dragged: id, target: target) }
+                    run {
+                        await prepareTreeDropOfFloatingWindow(id)
+                        performTreeDrop(dragged: id, target: target)
+                    }
                 }
             }
     }
@@ -239,13 +285,18 @@ struct TreeMenuView: View {
         switch node.kind {
             case .window(_, let appName, _, _): appName
             case .container(let orientation, let layout): layoutTitle(orientation, layout).lowercased() + " container"
+            case .floatGroup: "floating group"
         }
     }
 
-    private func run(_ body: @escaping @MainActor () -> Void) {
+    private func isInFloatGroup(_ node: TreeNodeViewModel) -> Bool {
+        viewModel.workspaceTrees.contains { $0.floatingWindows.contains { group in group.isFloatGroup && group.children.contains(node) } }
+    }
+
+    private func run(_ body: @escaping @MainActor () async -> Void) {
         let token = token
         Task.startUnstructured {
-            try await runLightSession(.menuBarButton, token) { body() }
+            try await runLightSession(.menuBarButton, token) { await body() }
         }
     }
 }
@@ -267,7 +318,7 @@ private struct TreeRow: Identifiable {
     var id: TreeRowId {
         switch content {
             case .workspace(let workspace): .workspace(workspace.name)
-            case .node(let node, _): .node(node.id, isWindow: node.windowId != nil, isFloating: node.isFloatingWindow)
+            case .node(let node, _): .node(node.id, isWindow: node.windowId != nil, isFloating: node.isFloating)
         }
     }
     var node: TreeNodeViewModel? {

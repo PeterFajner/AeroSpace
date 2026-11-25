@@ -17,6 +17,8 @@ import Foundation
         await bootstrapConfig_nonCancellable()
         _ = await reloadConfig_nonCancellable()
 
+        initLayoutPersistence()
+        let isRestoringLayout = loadSavedLayoutForRestore()
         startUnixSocketServer()
         GlobalObserver.initObserver()
         Workspace.garbageCollectUnusedWorkspaces() // init workspaces
@@ -29,7 +31,7 @@ import Foundation
             layoutWorkspaces: false,
         )
         try await runLightSession(.startup, .forceRun) {
-            smartLayoutAtStartup()
+            if !isRestoringLayout { smartLayoutAtStartup() }
             _ = await config.afterStartupCommand.run(.defaultEnv, .emptyStdin)
         }
     }
