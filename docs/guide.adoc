@@ -425,66 +425,27 @@ The floating window parent container is determined as the smallest tiling contai
 This technique eliminates the need for an additional binding for focusing floating windows.
 
 [#emulation-of-virtual-workspaces]
-== Emulation of virtual workspaces
+== Workspaces are native macOS Spaces
 
-Native macOS Spaces have a lot of problems
+This fork of AeroSpace doesn't emulate workspaces.
+Every native macOS Space ("`Desktop N`" in Mission Control) is a workspace, and AeroSpace only tiles the windows of the Spaces that are currently visible.
+Windows of other Spaces are never moved.
 
-* The animation for Spaces switching is slow
-** You can’t disable animation for Spaces switching (you can only make it slightly faster by turning on `Reduce motion` setting, but it’s suboptimal)
-* You have a limit of Spaces (up to 16 Spaces with one monitor)
-* You can’t create/delete/reorder Space and move windows between Spaces with hotkeys (you can only switch between Spaces with hotkeys)
-* Apple doesn't provide public API to communicate with Spaces (create/delete/reorder/switch Space and move windows between Spaces)
+* Create, delete, reorder and switch Spaces with the native macOS means (Mission Control, swipes, keyboard shortcuts)
+* Move windows between Spaces with Mission Control, or with Dock's `Options -> Assign To -> Desktop on Display N`.
+AeroSpace notices that a window has changed its Space and moves it to the tree of that workspace
+* Workspaces are named after the Desktop number: `1`, `2`, ... Desktops are numbered across all displays, like the `Switch to Desktop N` shortcuts do.
+If `Displays have separate Spaces` is disabled and there are several monitors, every monitor gets its own workspace per Space: `1`, `1@2`, ...
+* Spaces of macOS native fullscreen apps aren't workspaces. AeroSpace leaves their windows alone
+* xref:commands.adoc#workspace[workspace] and xref:commands.adoc#workspace-back-and-forth[workspace-back-and-forth] switch the Space by posting the `Switch to Desktop N` shortcut.
+The shortcuts must be enabled in `System Settings -> Keyboard -> Keyboard Shortcuts -> Mission Control`, and they must not be bound in AeroSpace
+* xref:commands.adoc#move-node-to-workspace[move-node-to-workspace], xref:commands.adoc#move-workspace-to-monitor[move-workspace-to-monitor] and xref:commands.adoc#summon-workspace[summon-workspace] are not supported
+* `persistent-workspaces` and `workspace-to-monitor-force-assignment` config options are ignored
 
-Since Spaces are so hard to deal with, AeroSpace reimplements Spaces and calls them "Workspaces".
-The idea is that if the workspace isn’t active then all of its windows are placed outside the visible area of the screen, in the bottom right or left corner.
-Once you switch back to the workspace, (e.g. by the means of xref:commands.adoc#workspace[workspace] command, or `cmd + tab`) windows are placed back to the visible area of the screen.
+It's recommended to disable `Automatically rearrange Spaces based on most recent use` (`System Settings -> Desktop & Dock`),
+otherwise Desktop numbers (and so workspace names) change all the time.
 
-When you quit the AeroSpace or when the AeroSpace detects that it's about to crash, AeroSpace will place all windows back to the visible area of the screen.
-
-AeroSpace shows the name of currently active workspace in its tray icon (top right corner), to give users a visual feedback on what workspace is currently active.
-
-The intended workflow of using AeroSpace workspaces is to only have one macOS Space (or as many monitors you have, if `Displays have separate Spaces` is enabled) and don’t interact with macOS Spaces anymore.
-
-[NOTE]
-====
-For better or worse, macOS doesn’t allow to place windows outside the visible area entirely.
-You will still be able to see a 1 pixel vertical line of "hidden" windows in the bottom right or left corner of your screen.
-That means, that if AeroSpace crashes badly you will still be able to manually "unhide" the windows by dragging these few pixels to the center of the screen.
-
-If you want to minimize the visibility of hidden windows, it's recommended to place Dock in the bottom (and additionally turn automatic hiding on)
-====
-
-=== Proper monitor arrangement
-
-Since AeroSpace needs a free space to hide windows in,
-please make sure to arrange monitors in a way where *every monitor has free space in the bottom right or left corner.* (`System Settings -> Displays -> Arrange...`)
-
-If you fail to arrange your monitors properly, you will see parts of hidden windows on other monitors.
-
-.Bad monitor arrangement. Monitor 2 doesn't have free space in either of the bottom corners
-image::./assets/monitor-arrangement-1-bad.svg[,,align="center"]
-
-.Good monitor arrangement. Every monitor has free space in either of the bottom corners
-image::./assets/monitor-arrangement-1-good.svg[,,align="center"]
-
-.Bad monitor arrangement. Monitor 1 doesn't have free space in either of the bottom corners
-image::./assets/monitor-arrangement-2-bad.svg[,,align="center"]
-
-.Good monitor arrangement. Every monitor has free space in either of the bottom corners
-image::./assets/monitor-arrangement-2-good.svg[,,align="center"]
-
-[#a-note-on-mission-control]
-=== A note on mission control
-
-For some reason, mission control doesn't like that AeroSpace puts a lot of windows in the bottom right corner of the screen.
-Mission control shows windows too small even when there is enough space to show them bigger.
-
-There is a workaround. You can enable `Group windows by application` setting:
-[source,bash]
-----
-defaults write com.apple.dock expose-group-apps -bool true && killall Dock
-----
-(or in System Settings: `System Settings -> Desktop & Dock -> Group windows by application`). For whatever weird reason, it helps.
+Spaces are observed with read-only private SkyLight APIs (`CGSCopyManagedDisplaySpaces`, `CGSGetActiveSpace`, `CGSCopySpacesForWindows`), which work with SIP enabled.
 
 [#a-note-on-displays-have-separate-spaces]
 === A note on '`Displays have separate Spaces`'

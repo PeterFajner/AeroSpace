@@ -6,6 +6,7 @@ struct MoveWorkspaceToMonitorCommand: Command {
     /*conforms*/ let shouldResetClosedWindowsCache = true
 
     func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
+        if isNativeSpacesMode { return .fail(io.err("move-workspace-to-monitor \(nativeSpacesUnsupportedMessage)")) }
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
         let focusedWorkspace = target.workspace
         let prevMonitor = focusedWorkspace.workspaceMonitor

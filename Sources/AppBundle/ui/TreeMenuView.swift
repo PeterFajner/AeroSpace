@@ -84,7 +84,7 @@ struct TreeMenuView: View {
             isDragged: false,
         ))
         .onTapGesture {
-            run { _ = Workspace.get(byName: workspace.name).focusWorkspace() }
+            run { focusTreeWorkspace(workspace.name) }
         }
         .padding(.top, 4)
     }

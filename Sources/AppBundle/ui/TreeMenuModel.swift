@@ -153,6 +153,8 @@ enum TreeDropTarget: Hashable {
     if anchor.parentsWithSelf.contains(where: { $0 === dragged }) { return false }
     // Floating windows aren't part of the tree, so they can't be anchors
     if anchor.parent is FloatingWindowsContainer { return false }
+    // AeroSpace can't move windows between native Spaces
+    if isNativeSpacesMode && anchor.nodeWorkspace != dragged.nodeWorkspace { return false }
     switch target {
         case .before, .after:
             return anchor.parent is TilingContainer
@@ -320,6 +322,14 @@ enum TreeDropTarget: Hashable {
     guard let window = findTilingNode(id) as? Window, window.parent is FloatingWindowsContainer else { return }
     forgetFloatGroup(of: window.windowId)
     window.lastFloatingSize = (try? await window.getAxSize(.cancellable)) ?? window.lastFloatingSize
+}
+
+@MainActor func focusTreeWorkspace(_ name: String) {
+    if isNativeSpacesMode {
+        if let workspace = Workspace.existing(byName: name) { _ = switchToNativeSpace(workspace) }
+    } else {
+        _ = Workspace.get(byName: name).focusWorkspace()
+    }
 }
 
 @MainActor func focusTreeWindow(_ windowId: UInt32) {

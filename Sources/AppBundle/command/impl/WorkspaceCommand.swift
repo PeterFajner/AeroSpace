@@ -33,6 +33,11 @@ struct WorkspaceCommand: Command {
                 case false:
                     .succ(io.err("Workspace '\(workspaceName)' is already focused. Tip: use --fail-if-noop to exit with non-zero code"))
             }
+        } else if isNativeSpacesMode {
+            guard let workspace = Workspace.existing(byName: workspaceName) else {
+                return .fail(io.err("Workspace '\(workspaceName)' isn't a macOS Desktop"))
+            }
+            return switchToNativeSpace(workspace).map { .fail(io.err($0)) } ?? .succ
         } else {
             return .from(bool: Workspace.get(byName: workspaceName).focusWorkspace())
         }
@@ -51,6 +56,7 @@ struct WorkspaceCommand: Command {
         let workspaces: [Workspace] = stdin != nil
             ? stdinWorkspaces.map { Workspace.get(byName: $0.raw) }
             : Workspace.all.filter { $0.workspaceMonitor.rect.topLeftCorner == currentMonitor.rect.topLeftCorner }
+                .filter { !isNativeSpacesMode || $0.spaceSlot != nil }
                 .toSet()
                 .union([current])
                 .sorted()

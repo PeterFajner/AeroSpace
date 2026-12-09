@@ -8,6 +8,8 @@ import Common
 //   then by app bundle id + title, then by app bundle id alone (apps were relaunched, e.g. after a reboot)
 // - Apps keep launching for a while after login, that's why the restore stays pending for `restoreGracePeriod`.
 //   Saving is paused until the restore is done, so that a half-restored layout doesn't overwrite the saved one
+// - Workspaces are keyed by name, which is the Desktop number of the native Space. AeroSpace can't move windows
+//   between Spaces, so a window is only restored if it's already on the Space of its saved workspace
 
 struct SavedLayout: Codable, Equatable {
     var version: Int = 1
@@ -151,10 +153,15 @@ private struct PendingRestore {
     let layout: SavedLayout
     let deadline: ContinuousClock.Instant
     /// Flat list of saved windows in DFS order. Index in this array is the "slot"
-    let slots: [SavedNode]
+    let slots: [SavedWindowSlot]
     /// slot -> live window id
     var assignments: [Int: UInt32] = [:]
     var isFirstApply = true
+}
+
+struct SavedWindowSlot {
+    let window: SavedNode
+    let workspaceName: String
 }
 
 @MainActor private var pendingRestore: PendingRestore? = nil
@@ -171,10 +178,7 @@ private struct PendingRestore {
 }
 
 @MainActor func startLayoutRestore(_ layout: SavedLayout) {
-    func windows(_ node: SavedNode) -> [SavedNode] {
-        node.isWindow ? [node] : (node.children ?? []).flatMap(windows)
-    }
-    let slots = layout.workspaces.flatMap { windows($0.root) + $0.floatingWindows }
+    let slots = windowSlots(layout)
     pendingRestore = slots.isEmpty ? nil : PendingRestore(layout: layout, deadline: .now + restoreGracePeriod, slots: slots)
 }
 
@@ -196,7 +200,8 @@ private struct PendingRestore {
 
     if restore.isFirstApply {
         restore.isFirstApply = false
-        let focusedSlot = restore.slots.firstIndex { $0.windowId == restore.layout.focusedWindowId }
+        if isNativeSpacesMode { return } // The focus follows macOS
+        let focusedSlot = restore.slots.firstIndex { $0.window.windowId == restore.layout.focusedWindowId }
         if let focusedSlot, let windowId = restore.assignments[focusedSlot], let window = Window.get(byId: windowId) {
             _ = window.focusWindow()
         } else if let name = restore.layout.focusedWorkspace {
@@ -217,12 +222,13 @@ private struct PendingRestore {
 }
 
 /// Assigns live windows to unassigned slots: by window id, then by app + title, then by app
-@MainActor private func matchWindows(slots: [SavedNode], assignments: [Int: UInt32]) async -> [Int: UInt32] {
+@MainActor private func matchWindows(slots: [SavedWindowSlot], assignments: [Int: UInt32]) async -> [Int: UInt32] {
     var assignments = assignments
     var unassigned = liveTreeWindows.filter { !assignments.values.contains($0.windowId) }
     func assign(_ isMatch: (SavedNode, Window) -> Bool) {
         for (slot, saved) in slots.enumerated() where assignments[slot] == nil {
-            if let index = unassigned.firstIndex(where: { isMatch(saved, $0) }) {
+            let canMove = { (live: Window) in !isNativeSpacesMode || live.nodeWorkspace?.name == saved.workspaceName }
+            if let index = unassigned.firstIndex(where: { canMove($0) && isMatch(saved.window, $0) }) {
                 assignments[slot] = unassigned.remove(at: index).windowId
             }
         }
@@ -245,7 +251,7 @@ private struct PendingRestore {
         defer { slot += 1 }
         return assignments[slot].flatMap { Window.get(byId: $0) }
     }
-    /// Returns number of restored windows in the subtree
+    // Returns number of restored windows in the subtree
     func countAssigned(_ node: SavedNode, from start: Int) -> Int {
         var current = start
         func visit(_ node: SavedNode) -> Int {
@@ -284,7 +290,11 @@ private struct PendingRestore {
         }
     }
     for saved in layout.workspaces {
-        let workspace = Workspace.get(byName: saved.name)
+        // Native Spaces can't be created by AeroSpace
+        guard let workspace = isNativeSpacesMode ? Workspace.existing(byName: saved.name) : Workspace.get(byName: saved.name) else {
+            slot += windowCount(saved.root) + saved.floatingWindows.count
+            continue
+        }
         let root = workspace.rootTilingContainer
         // Don't change the root layout under the feet of windows that aren't being restored
         let hasOtherTiledWindows = root.allLeafWindowsRecursive.contains { !assignedIds.contains($0.windowId) }
@@ -307,7 +317,7 @@ private struct PendingRestore {
 
 private struct PinnedLayout {
     let layout: SavedLayout
-    let slots: [SavedNode]
+    let slots: [SavedWindowSlot]
     var assignments: [Int: UInt32]
     /// Right after AeroSpace startup, live windows are matched to the pinned slots without moving them,
     /// so that the pinned layout doesn't override the restored autosaved layout
@@ -318,11 +328,13 @@ private struct PinnedLayout {
 
 var pinnedLayoutUrl: URL { savedLayoutUrl.deletingLastPathComponent().appending(path: "pinned-layout.json") }
 
-private func windowSlots(_ layout: SavedLayout) -> [SavedNode] {
+private func windowSlots(_ layout: SavedLayout) -> [SavedWindowSlot] {
     func windows(_ node: SavedNode) -> [SavedNode] {
         node.isWindow ? [node] : (node.children ?? []).flatMap(windows)
     }
-    return layout.workspaces.flatMap { windows($0.root) + $0.floatingWindows }
+    return layout.workspaces.flatMap { workspace in
+        (windows(workspace.root) + workspace.floatingWindows).map { SavedWindowSlot(window: $0, workspaceName: workspace.name) }
+    }
 }
 
 /// Chrome web apps have bundle ids like "com.google.Chrome.app.<id>". They live and die together with Chrome
@@ -359,7 +371,7 @@ private func appFamily(_ bundleId: String?) -> String? {
         }
     }
     let slots = windowSlots(layout)
-    let assignments = Dictionary(uniqueKeysWithValues: slots.enumerated().compactMap { slot, saved in saved.windowId.map { (slot, $0) } })
+    let assignments = Dictionary(uniqueKeysWithValues: slots.enumerated().compactMap { slot, saved in saved.window.windowId.map { (slot, $0) } })
     setPinnedLayout(layout, assignments: assignments, isPrimed: true)
 }
 
@@ -389,6 +401,6 @@ private func appFamily(_ bundleId: String?) -> String? {
     }
     let newSlots = state.assignments.keys.filter { assignmentsBefore[$0] == nil }
     if newSlots.isEmpty { return }
-    let families = Set(newSlots.compactMap { appFamily(state.slots[$0].appBundleId) })
-    rebuildTrees(state.layout, state.assignments.filter { families.contains(appFamily(state.slots[$0.key].appBundleId) ?? "") })
+    let families = Set(newSlots.compactMap { appFamily(state.slots[$0].window.appBundleId) })
+    rebuildTrees(state.layout, state.assignments.filter { families.contains(appFamily(state.slots[$0.key].window.appBundleId) ?? "") })
 }

@@ -6,6 +6,10 @@ struct WorkspaceBackAndForthCommand: Command {
     /*conforms*/ let shouldResetClosedWindowsCache = false
 
     func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
-        return .from(bool: prevFocusedWorkspace?.focusWorkspace() != nil)
+        guard let prevFocusedWorkspace else { return .fail }
+        if isNativeSpacesMode {
+            return switchToNativeSpace(prevFocusedWorkspace).map { .fail(io.err($0)) } ?? .succ
+        }
+        return .from(bool: prevFocusedWorkspace.focusWorkspace())
     }
 }
