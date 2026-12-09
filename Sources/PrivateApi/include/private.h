@@ -25,4 +25,14 @@
 // func _AXUIElementGetWindow(_ axUiElement: AXUIElement, _ id: inout CGWindowID) -> AXError
 AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *identifier);
 
+// SkyLight (CGS) read-only Spaces API. Works with SIP enabled
+typedef int CGSConnectionID;
+typedef uint64_t CGSSpaceID;
+CGSConnectionID CGSMainConnectionID(void);
+CGSSpaceID CGSGetActiveSpace(CGSConnectionID cid);
+/// Array of dictionaries, one per display: "Display Identifier", "Current Space", "Spaces"
+CFArrayRef CGSCopyManagedDisplaySpaces(CGSConnectionID cid) CF_RETURNS_RETAINED;
+/// mask: 0x7 = all spaces
+CFArrayRef CGSCopySpacesForWindows(CGSConnectionID cid, int mask, CFArrayRef windowIds) CF_RETURNS_RETAINED;
+
 #endif

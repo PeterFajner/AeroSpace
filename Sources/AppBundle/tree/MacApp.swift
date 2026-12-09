@@ -157,21 +157,6 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrameForTermination(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
-        setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        let semaphore = DispatchSemaphore(value: 0)
-        let job = withWindowAsync(windowId, .nonCancellable) { [axApp] window, job in
-            try? disableAnimations(app: axApp.threadGuarded, job) {
-                try setFrame(window, topLeft, size, job)
-            }
-            semaphore.signal()
-        }
-        switch job.isCancelled {
-            case true: return
-            case false: semaphore.wait()
-        }
-    }
-
     func getAxWindowsCount(_ cm: CancellationMode) async throws -> Int? {
         try await thread?.runInLoop(cm) { [axApp] job in
             axApp.threadGuarded.get(Ax.windowsAttr)?.count
@@ -181,17 +166,6 @@ final class MacApp: AbstractApp {
     func getAxRect(_ windowId: UInt32, _ cm: CancellationMode) async throws -> Rect? {
         try await withWindow(windowId, cm) { window, job in
             try AppBundle.getAxRect(window: window, job: job)
-        }
-    }
-
-    func getAxRectForTermination(_ windowId: UInt32) -> Rect? {
-        let future = CompletableFuture<Rect?>()
-        let job = withWindowAsync(windowId, .nonCancellable) { window, job in
-            future.complete(try AppBundle.getAxRect(window: window, job: job))
-        }
-        return switch job.isCancelled {
-            case true: nil
-            case false: future.blockingGet()
         }
     }
 

@@ -15,26 +15,28 @@ import Common
 @MainActor
 private func getStubWorkspace(forPoint point: CGPoint) -> Workspace {
     if let prev = screenPointToPrevVisibleWorkspace[point].map({ Workspace.get(byName: $0) }),
-       !prev.isVisible && prev.workspaceMonitor.rect.topLeftCorner == point && prev.forceAssignedMonitor == nil
+       !prev.isVisible && prev.workspaceMonitor.rect.topLeftCorner == point && prev.spaceSlot == nil
     {
         return prev
     }
     if let candidate = Workspace.all
-        .first(where: { !$0.isVisible && $0.workspaceMonitor.rect.topLeftCorner == point })
+        .first(where: { !$0.isVisible && $0.workspaceMonitor.rect.topLeftCorner == point && $0.spaceSlot == nil })
     {
         return candidate
     }
     return (1 ... Int.max).lazy
         .map { Workspace.get(byName: String($0)) }
-        .first { $0.isEffectivelyEmpty && !$0.isVisible && !config.persistentWorkspaces.contains($0.name) && $0.forceAssignedMonitor == nil }
+        .first { $0.isEffectivelyEmpty && !$0.isVisible && $0.spaceSlot == nil }
         .orDie("Can't create empty workspace")
 }
 
 final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
-    let name: String
-    nonisolated private let nameLogicalSegments: StringLogicalSegments
+    private(set) var name: String
+    private var nameLogicalSegments: StringLogicalSegments
+    /// nil for virtual workspaces that aren't backed by a native Space
+    var spaceSlot: SpaceSlot? = nil
     /// `assignedMonitorPoint` must be interpreted only when the workspace is invisible
-    fileprivate var assignedMonitorPoint: CGPoint? = nil
+    var assignedMonitorPoint: CGPoint? = nil
 
     @MainActor
     private init(_ name: String) {
@@ -75,18 +77,43 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
             ("name", name),
             ("isVisible", String(isVisible)),
             ("isEffectivelyEmpty", String(isEffectivelyEmpty)),
-            ("doKeepAlive", String(config.persistentWorkspaces.contains(name))),
+            ("spaceId", spaceSlot.map { String($0.spaceId) } ?? "nil"),
         ].map { "\($0.0): \(String(describing: $0.1).singleQuoted)" }.joined(separator: ", ")
         return "Workspace(\(description))"
     }
 
+    /// Renames the workspaces all at once, so the names can be permuted. Workspaces that hold a requested name, but
+    /// aren't renamed themselves, get a free name
+    @MainActor
+    static func rename(_ renames: [Workspace: String]) {
+        var oldToNew: [String: String] = [:]
+        var taken = Set(renames.values)
+        for workspace in workspaceNameToWorkspace.values where renames[workspace] == nil && taken.contains(workspace.name) {
+            let free = (2 ... Int.max).lazy.map { "\(workspace.name)~\($0)" }
+                .first { !taken.contains($0) && workspaceNameToWorkspace[$0] == nil }.orDie()
+            taken.insert(free)
+            oldToNew[workspace.name] = free
+        }
+        for (workspace, newName) in renames where workspace.name != newName {
+            oldToNew[workspace.name] = newName
+        }
+        if oldToNew.isEmpty { return }
+        let all = Array(workspaceNameToWorkspace.values) + renames.keys.filter { workspaceNameToWorkspace[$0.name] !== $0 }
+        for workspace in all {
+            if let newName = oldToNew[workspace.name] {
+                workspace.name = newName
+                workspace.nameLogicalSegments = newName.toLogicalSegments()
+            }
+        }
+        workspaceNameToWorkspace = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        screenPointToPrevVisibleWorkspace = screenPointToPrevVisibleWorkspace.mapValues { oldToNew[$0] ?? $0 }
+        renameWorkspacesInFocus(oldToNew)
+    }
+
     @MainActor
     static func garbageCollectUnusedWorkspaces() {
-        for name in config.persistentWorkspaces {
-            _ = get(byName: name) // Make sure that all persistent workspaces are "cached"
-        }
         workspaceNameToWorkspace = workspaceNameToWorkspace.filter { (_, workspace: Workspace) in
-            config.persistentWorkspaces.contains(workspace.name) ||
+            workspace.spaceSlot != nil ||
                 !workspace.isEffectivelyEmpty ||
                 workspace.isVisible ||
                 workspace.name == focus.workspace.name
@@ -98,7 +125,7 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
         return lhs === rhs
     }
 
-    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(name) }
+    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 extension Workspace {
@@ -106,8 +133,7 @@ extension Workspace {
     var isVisible: Bool { visibleWorkspaceToScreenPoint.keys.contains(self) }
     @MainActor
     var workspaceMonitor: Monitor {
-        forceAssignedMonitor
-            ?? visibleWorkspaceToScreenPoint[self]?.monitorApproximation
+        visibleWorkspaceToScreenPoint[self]?.monitorApproximation
             ?? assignedMonitorPoint?.monitorApproximation
             ?? mainMonitor
     }
@@ -142,9 +168,6 @@ func gcMonitors() {
 extension CGPoint {
     @MainActor
     fileprivate func setActiveWorkspace(_ workspace: Workspace) -> Bool {
-        if !isValidAssignment(workspace: workspace, screen: self) {
-            return false
-        }
         if let prevMonitorPoint = visibleWorkspaceToScreenPoint[workspace] {
             visibleWorkspaceToScreenPoint.removeValue(forKey: workspace)
             screenPointToPrevVisibleWorkspace[prevMonitorPoint] =
@@ -190,13 +213,5 @@ private func rearrangeWorkspacesOnMonitors() {
         let stubWorkspace = getStubWorkspace(forPoint: newScreen)
         check(newScreen.setActiveWorkspace(stubWorkspace),
               "getStubWorkspace generated incompatible stub workspace (\(stubWorkspace)) for the monitor (\(newScreen)")
-    }
-}
-
-@MainActor
-private func isValidAssignment(workspace: Workspace, screen: CGPoint) -> Bool {
-    switch workspace.forceAssignedMonitor {
-        case let forceAssigned? where forceAssigned.rect.topLeftCorner != screen: false
-        default: true
     }
 }

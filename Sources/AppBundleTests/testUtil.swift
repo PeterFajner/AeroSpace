@@ -25,7 +25,11 @@ func setUpWorkspacesForTests() {
     config.modes = [mainModeId: Mode(bindings: [:])]
     config.persistentWorkspaces = []
 
+    nativeSpacesApi = DisabledNativeSpacesApi()
+    resetNativeSpacesStateForTests()
+    startLayoutRestore(SavedLayout(workspaces: [])) // Cancel the pending restore of the previous test
     for workspace in Workspace.all {
+        workspace.spaceSlot = nil
         for child in workspace.children {
             child.unbindFromParent()
         }

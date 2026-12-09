@@ -22,8 +22,9 @@ import Foundation
         let isRestoringLayout = loadSavedLayoutForRestore()
         startUnixSocketServer()
         GlobalObserver.initObserver()
-        Workspace.garbageCollectUnusedWorkspaces() // init workspaces
-        _ = Workspace.all.first?.focusWorkspace()
+        await syncNativeSpaces() // init workspaces
+        Workspace.garbageCollectUnusedWorkspaces()
+        if !isNativeSpacesMode { _ = Workspace.all.first?.focusWorkspace() } // Otherwise, the focus follows the active Space
         await runHeavyCompleteRefreshSession(
             .startup,
             // It's important for the first initialization to be non cancellable
