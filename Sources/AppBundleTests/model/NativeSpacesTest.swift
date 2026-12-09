@@ -323,6 +323,56 @@ final class NativeSpacesTest: XCTestCase {
         assertEquals(Workspace.all.map(\.name), ["1", "2", "3"])
     }
 
+    func testRestoreOfHiddenSpaceWaitsUntilTheSpaceIsVisible() async {
+        await sync()
+        let first = workspace(spaceId: 10)!
+        let second = workspace(spaceId: 20)!
+        TestWindow.new(id: 1, parent: first.rootTilingContainer)
+        second.rootTilingContainer.apply {
+            TilingContainer(parent: $0, adaptiveWeight: 1, .v, .accordion, index: INDEX_BIND_LAST).apply {
+                TestWindow.new(id: 2, parent: $0)
+                TestWindow.new(id: 3, parent: $0)
+            }
+        }
+        let saved = captureLayout(titles: [:])
+
+        // After a restart, the windows of the hidden Space aren't known yet, and the grace period is over
+        for window in second.allLeafWindowsRecursive {
+            window.unbindFromParent()
+        }
+        second.normalizeContainers()
+        startLayoutRestore(saved, deadline: .now - .seconds(1))
+        await applyPendingLayoutRestore()
+        assertEquals(layoutRestoreWaitingWorkspaces(), ["2"])
+        // The saved layout of the waiting workspace isn't overwritten
+        assertEquals(captureLayoutToSave(titles: [:]).workspaces.map(\.name).sorted(), ["1", "2"])
+        assertEquals(captureLayoutToSave(titles: [:]).workspaces.first { $0.name == "2" }, saved.workspaces.first { $0.name == "2" })
+
+        // The windows show up (discovered, or the Space was visited)
+        TestWindow.new(id: 2, parent: second.rootTilingContainer)
+        TestWindow.new(id: 3, parent: second.rootTilingContainer)
+        await applyPendingLayoutRestore()
+        assertEquals(second.rootTilingContainer.layoutDescription, .h_tiles([.v_accordion([.window(2), .window(3)])]))
+        assertEquals(layoutRestoreWaitingWorkspaces(), [])
+    }
+
+    func testRestoreOfVisitedSpaceStopsWaiting() async {
+        await sync()
+        let second = workspace(spaceId: 20)!
+        TestWindow.new(id: 2, parent: second.rootTilingContainer)
+        let saved = captureLayout(titles: [:])
+        second.allLeafWindowsRecursive.forEach { $0.unbindFromParent() }
+        startLayoutRestore(saved, deadline: .now - .seconds(1))
+        await applyPendingLayoutRestore()
+        assertEquals(layoutRestoreWaitingWorkspaces(), ["2"])
+
+        api.setSpaces([10, 20, 30], current: 20)
+        await sync()
+        await applyPendingLayoutRestore() // Remembers that the Space is visible
+        assertEquals(layoutRestoreWaitingWorkspaces(), ["2"]) // Windows of the Space may still be being detected
+        assertEquals(layoutRestoreWaitingWorkspaces(now: .now + .seconds(11)), [])
+    }
+
     func testHiddenSpaceWindowDiscoveryBookkeeping() {
         var discovery = HiddenSpaceWindowDiscovery()
         let onHiddenSpaces: [pid_t: Set<UInt32>] = [1: [10, 11], 2: [20]]

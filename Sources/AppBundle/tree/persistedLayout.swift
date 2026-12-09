@@ -10,6 +10,9 @@ import Common
 //   Saving is paused until the restore is done, so that a half-restored layout doesn't overwrite the saved one
 // - Workspaces are keyed by name, which is the Desktop number of the native Space. AeroSpace can't move windows
 //   between Spaces, so a window is only restored if it's already on the Space of its saved workspace
+// - Windows of Spaces that aren't visible may only show up once their Space is visible. That's why the restore of
+//   such workspaces stays pending after `restoreGracePeriod`, until `spaceVisitGracePeriod` after the Space was
+//   visible. Meanwhile, the saved layout of these workspaces is preserved on save
 
 struct SavedLayout: Codable, Equatable {
     var version: Int = 1
@@ -41,6 +44,7 @@ struct SavedNode: Codable, Equatable {
 }
 
 private let restoreGracePeriod: Duration = .seconds(120)
+private let spaceVisitGracePeriod: Duration = .seconds(10)
 private let saveDebounce: Duration = .seconds(2)
 
 var savedLayoutUrl: URL {
@@ -66,13 +70,24 @@ var savedLayoutUrl: URL {
 }
 
 @MainActor private var canSaveLayout: Bool {
-    !isUnitTest && !isSavingFrozen && pendingRestore == nil && !isScreenLocked()
+    !isUnitTest && !isSavingFrozen && pendingRestore.map { ContinuousClock.now > $0.deadline } != false && !isScreenLocked()
+}
+
+/// Keeps the saved layout of the workspaces whose restore is still pending
+@MainActor func captureLayoutToSave(titles: [UInt32: String]) -> SavedLayout {
+    var layout = captureLayout(titles: titles)
+    if let pendingRestore {
+        let waiting = pendingRestore.waitingWorkspaces(now: .now)
+        layout.workspaces = layout.workspaces.filter { !waiting.contains($0.name) } +
+            pendingRestore.layout.workspaces.filter { waiting.contains($0.name) }
+    }
+    return layout
 }
 
 /// Called at the end of every refresh session
 @MainActor func scheduleLayoutSave() {
     guard canSaveLayout else { return }
-    let layout = captureLayout(titles: [:])
+    let layout = captureLayoutToSave(titles: [:])
     if layout == lastScheduledLayout { return }
     lastScheduledLayout = layout
     saveTask?.cancel()
@@ -85,7 +100,7 @@ var savedLayoutUrl: URL {
         }
         try checkCancellation()
         guard canSaveLayout else { return }
-        writeLayout(captureLayout(titles: knownTitles))
+        writeLayout(captureLayoutToSave(titles: knownTitles))
     }
 }
 
@@ -93,7 +108,7 @@ var savedLayoutUrl: URL {
 @MainActor func saveLayoutNow() {
     guard canSaveLayout else { return }
     saveTask?.cancel()
-    writeLayout(captureLayout(titles: knownTitles))
+    writeLayout(captureLayoutToSave(titles: knownTitles))
 }
 
 @MainActor private func writeLayout(_ layout: SavedLayout) {
@@ -157,6 +172,19 @@ private struct PendingRestore {
     /// slot -> live window id
     var assignments: [Int: UInt32] = [:]
     var isFirstApply = true
+    /// Workspace name -> when it was first seen visible
+    var visibleSince: [String: ContinuousClock.Instant] = [:]
+
+    /// Saved workspaces that still wait for their windows
+    @MainActor func waitingWorkspaces(now: ContinuousClock.Instant) -> Set<String> {
+        let unassigned = slots.indices.filter { assignments[$0] == nil }.map { slots[$0].workspaceName }.toSet()
+        if now <= deadline { return unassigned }
+        guard isNativeSpacesMode else { return [] }
+        return unassigned.filter { name in
+            guard Workspace.existing(byName: name)?.spaceSlot != nil else { return false }
+            return visibleSince[name].map { now - $0 < spaceVisitGracePeriod } ?? true
+        }
+    }
 }
 
 struct SavedWindowSlot {
@@ -177,16 +205,24 @@ struct SavedWindowSlot {
     return pendingRestore != nil
 }
 
-@MainActor func startLayoutRestore(_ layout: SavedLayout) {
+@MainActor func startLayoutRestore(_ layout: SavedLayout, deadline: ContinuousClock.Instant = .now + restoreGracePeriod) {
     let slots = windowSlots(layout)
-    pendingRestore = slots.isEmpty ? nil : PendingRestore(layout: layout, deadline: .now + restoreGracePeriod, slots: slots)
+    pendingRestore = slots.isEmpty ? nil : PendingRestore(layout: layout, deadline: deadline, slots: slots)
+}
+
+@MainActor func layoutRestoreWaitingWorkspaces(now: ContinuousClock.Instant = .now) -> Set<String> {
+    pendingRestore?.waitingWorkspaces(now: now) ?? []
 }
 
 /// Called on startup and then on every refresh session while the restore is pending
 @MainActor func applyPendingLayoutRestore() async {
     guard var restore = pendingRestore else { return }
     defer {
-        if restore.assignments.count == restore.slots.count || ContinuousClock.now > restore.deadline {
+        let now = ContinuousClock.now
+        for workspace in Workspace.all where workspace.isVisible && restore.visibleSince[workspace.name] == nil {
+            restore.visibleSince[workspace.name] = now
+        }
+        if restore.waitingWorkspaces(now: now).isEmpty {
             pendingRestore = nil
         } else {
             pendingRestore = restore
@@ -391,7 +427,7 @@ private func appFamily(_ bundleId: String?) -> String? {
 
 /// Called on every refresh session. Puts reappeared windows (and the rest of their app's windows) back to the pinned places
 @MainActor func applyPinnedLayoutToNewWindows() async {
-    guard var state = pinned, pendingRestore == nil else { return }
+    guard var state = pinned, pendingRestore.map({ ContinuousClock.now > $0.deadline }) != false else { return }
     defer { pinned = state }
     let assignmentsBefore = liveAssignments(state.assignments)
     state.assignments = await matchWindows(slots: state.slots, assignments: assignmentsBefore)
