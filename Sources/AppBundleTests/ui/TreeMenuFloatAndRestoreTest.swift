@@ -78,3 +78,36 @@ final class TreeMenuFloatAndRestoreTest: XCTestCase {
         assertEquals(other.isEffectivelyEmpty, true)
     }
 }
+
+@MainActor
+final class PinnedLayoutTest: XCTestCase {
+    override func setUp() async throws { setUpWorkspacesForTests() }
+    override func tearDown() async throws { unpinLayout() }
+
+    func testReappearedWindowsGoBackToPinnedPlaces() async {
+        let workspace = Workspace.get(byName: name)
+        workspace.rootTilingContainer.apply {
+            TestWindow.new(id: 0, parent: $0)
+            TilingContainer(parent: $0, adaptiveWeight: 1, .v, .accordion, index: INDEX_BIND_LAST).apply {
+                TestWindow.new(id: 1, parent: $0)
+                TestWindow.new(id: 2, parent: $0)
+            }
+        }
+        await pinCurrentLayout()
+
+        // The app is quit: its windows disappear. Then it's reopened: new windows (new ids) appear floating elsewhere
+        for window in workspace.allLeafWindowsRecursive { window.unbindFromParent() }
+        workspace.normalizeContainers()
+        await applyPinnedLayoutToNewWindows()
+        let other = Workspace.get(byName: "other")
+        for id: UInt32 in [10, 11, 12] {
+            TestWindow.new(id: id, parent: other.floatingWindowsContainer)
+        }
+        await applyPinnedLayoutToNewWindows()
+        assertEquals(workspace.rootTilingContainer.layoutDescription, .h_tiles([
+            .window(10),
+            .v_accordion([.window(11), .window(12)]),
+        ]))
+        assertEquals(other.isEffectivelyEmpty, true)
+    }
+}

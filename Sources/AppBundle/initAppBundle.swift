@@ -18,6 +18,7 @@ import Foundation
         _ = await reloadConfig_nonCancellable()
 
         initLayoutPersistence()
+        loadPinnedLayout()
         let isRestoringLayout = loadSavedLayoutForRestore()
         startUnixSocketServer()
         GlobalObserver.initObserver()

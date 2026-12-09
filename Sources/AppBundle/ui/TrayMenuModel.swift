@@ -18,6 +18,8 @@ public final class TrayMenuModel: ObservableObject {
     @Published var workspaceTrees: [WorkspaceTreeViewModel] = []
     /// Window titles are fetched lazily via AX API, see ``refreshTreeWindowTitles``
     @Published var windowTitles: [UInt32: String] = [:]
+    /// nil if no layout is pinned
+    @Published var pinnedLayoutDate: Date? = nil
 }
 
 enum AxPermissionStatus: Equatable {

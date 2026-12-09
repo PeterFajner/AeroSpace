@@ -189,30 +189,10 @@ private struct PendingRestore {
         }
     }
 
-    let liveWindows = Workspace.all.flatMap(\.allLeafWindowsRecursive)
-        .filter { $0.parent is TilingContainer || $0.parent is FloatingWindowsContainer }
-    let liveIds = Set(liveWindows.map(\.windowId))
-    restore.assignments = restore.assignments.filter { liveIds.contains($0.value) }
-    let assignmentsBefore = restore.assignments
-
-    var unassigned = liveWindows.filter { !restore.assignments.values.contains($0.windowId) }
-    func assign(_ isMatch: (SavedNode, Window) -> Bool) {
-        for (slot, saved) in restore.slots.enumerated() where restore.assignments[slot] == nil {
-            if let index = unassigned.firstIndex(where: { isMatch(saved, $0) }) {
-                restore.assignments[slot] = unassigned.remove(at: index).windowId
-            }
-        }
-    }
-    assign { saved, live in saved.windowId == live.windowId && saved.appBundleId == live.app.rawAppBundleId }
-    var liveTitles: [UInt32: String] = [:]
-    for window in unassigned {
-        liveTitles[window.windowId] = try? await window.getTitle(.cancellable)
-    }
-    assign { saved, live in saved.appBundleId != nil && saved.appBundleId == live.app.rawAppBundleId && saved.title != nil && saved.title == liveTitles[live.windowId] }
-    assign { saved, live in saved.appBundleId != nil && saved.appBundleId == live.app.rawAppBundleId }
-
+    let assignmentsBefore = liveAssignments(restore.assignments)
+    restore.assignments = await matchWindows(slots: restore.slots, assignments: assignmentsBefore)
     if restore.assignments == assignmentsBefore && !restore.isFirstApply { return }
-    rebuildTrees(restore)
+    rebuildTrees(restore.layout, restore.assignments)
 
     if restore.isFirstApply {
         restore.isFirstApply = false
@@ -225,11 +205,45 @@ private struct PendingRestore {
     }
 }
 
-@MainActor private func rebuildTrees(_ restore: PendingRestore) {
+@MainActor private var liveTreeWindows: [Window] {
+    Workspace.all.flatMap(\.allLeafWindowsRecursive)
+        .filter { $0.parent is TilingContainer || $0.parent is FloatingWindowsContainer }
+}
+
+/// Drops assignments of windows that are gone
+@MainActor private func liveAssignments(_ assignments: [Int: UInt32]) -> [Int: UInt32] {
+    let liveIds = Set(liveTreeWindows.map(\.windowId))
+    return assignments.filter { liveIds.contains($0.value) }
+}
+
+/// Assigns live windows to unassigned slots: by window id, then by app + title, then by app
+@MainActor private func matchWindows(slots: [SavedNode], assignments: [Int: UInt32]) async -> [Int: UInt32] {
+    var assignments = assignments
+    var unassigned = liveTreeWindows.filter { !assignments.values.contains($0.windowId) }
+    func assign(_ isMatch: (SavedNode, Window) -> Bool) {
+        for (slot, saved) in slots.enumerated() where assignments[slot] == nil {
+            if let index = unassigned.firstIndex(where: { isMatch(saved, $0) }) {
+                assignments[slot] = unassigned.remove(at: index).windowId
+            }
+        }
+    }
+    assign { saved, live in saved.windowId == live.windowId && saved.appBundleId == live.app.rawAppBundleId }
+    var liveTitles: [UInt32: String] = [:]
+    for window in unassigned {
+        liveTitles[window.windowId] = try? await window.getTitle(.cancellable)
+    }
+    assign { saved, live in saved.appBundleId != nil && saved.appBundleId == live.app.rawAppBundleId && saved.title != nil && saved.title == liveTitles[live.windowId] }
+    assign { saved, live in saved.appBundleId != nil && saved.appBundleId == live.app.rawAppBundleId }
+    return assignments
+}
+
+/// Moves the assigned windows to their saved places. Windows that aren't assigned are left where they are
+@MainActor private func rebuildTrees(_ layout: SavedLayout, _ assignments: [Int: UInt32]) {
+    let assignedIds = Set(assignments.values)
     var slot = 0
     func nextWindow() -> Window? {
         defer { slot += 1 }
-        return restore.assignments[slot].flatMap { Window.get(byId: $0) }
+        return assignments[slot].flatMap { Window.get(byId: $0) }
     }
     /// Returns number of restored windows in the subtree
     func countAssigned(_ node: SavedNode, from start: Int) -> Int {
@@ -237,7 +251,7 @@ private struct PendingRestore {
         func visit(_ node: SavedNode) -> Int {
             if node.isWindow {
                 defer { current += 1 }
-                return restore.assignments[current] != nil ? 1 : 0
+                return assignments[current] != nil ? 1 : 0
             }
             return (node.children ?? []).reduce(0) { $0 + visit($1) }
         }
@@ -269,10 +283,12 @@ private struct PendingRestore {
             }
         }
     }
-    for saved in restore.layout.workspaces {
+    for saved in layout.workspaces {
         let workspace = Workspace.get(byName: saved.name)
         let root = workspace.rootTilingContainer
-        if countAssigned(saved.root, from: slot) > 0 {
+        // Don't change the root layout under the feet of windows that aren't being restored
+        let hasOtherTiledWindows = root.allLeafWindowsRecursive.contains { !assignedIds.contains($0.windowId) }
+        if countAssigned(saved.root, from: slot) > 0 && !hasOtherTiledWindows {
             root.layout = saved.root.layout.flatMap { $0.parseLayout() } ?? root.layout
             root.changeOrientation(saved.root.orientation == "v" ? .v : .h)
         }
@@ -281,4 +297,98 @@ private struct PendingRestore {
             _ = nextWindow()?.bindAsFloatingWindow(to: workspace)
         }
     }
+}
+
+// MARK: Pinned layout
+
+// A layout snapshot that the user pins explicitly. Unlike the autosaved layout, it doesn't change when windows close.
+// Whenever windows from the pinned layout reappear (e.g. an app was quit and reopened), the windows of that app are
+// moved back to their pinned places.
+
+private struct PinnedLayout {
+    let layout: SavedLayout
+    let slots: [SavedNode]
+    var assignments: [Int: UInt32]
+    /// Right after AeroSpace startup, live windows are matched to the pinned slots without moving them,
+    /// so that the pinned layout doesn't override the restored autosaved layout
+    var isPrimed: Bool
+}
+
+@MainActor private var pinned: PinnedLayout? = nil
+
+var pinnedLayoutUrl: URL { savedLayoutUrl.deletingLastPathComponent().appending(path: "pinned-layout.json") }
+
+private func windowSlots(_ layout: SavedLayout) -> [SavedNode] {
+    func windows(_ node: SavedNode) -> [SavedNode] {
+        node.isWindow ? [node] : (node.children ?? []).flatMap(windows)
+    }
+    return layout.workspaces.flatMap { windows($0.root) + $0.floatingWindows }
+}
+
+/// Chrome web apps have bundle ids like "com.google.Chrome.app.<id>". They live and die together with Chrome
+private func appFamily(_ bundleId: String?) -> String? {
+    guard let bundleId else { return nil }
+    return bundleId.range(of: ".app.").map { String(bundleId[..<$0.lowerBound]) } ?? bundleId
+}
+
+@MainActor func loadPinnedLayout() {
+    guard !isUnitTest, let data = try? Data(contentsOf: pinnedLayoutUrl),
+          let layout = try? JSONDecoder().decode(SavedLayout.self, from: data) else { return }
+    setPinnedLayout(layout, assignments: [:], isPrimed: false)
+}
+
+@MainActor private func setPinnedLayout(_ layout: SavedLayout?, assignments: [Int: UInt32], isPrimed: Bool) {
+    pinned = layout.map { PinnedLayout(layout: $0, slots: windowSlots($0), assignments: assignments, isPrimed: isPrimed) }
+    TrayMenuModel.shared.pinnedLayoutDate = pinned == nil ? nil : (try? pinnedLayoutUrl.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+}
+
+@MainActor func pinCurrentLayout() async {
+    var titles: [UInt32: String] = [:]
+    for window in Workspace.all.flatMap(\.allLeafWindowsRecursive) {
+        titles[window.windowId] = try? await window.getTitle(.cancellable)
+    }
+    let layout = captureLayout(titles: titles)
+    if !isUnitTest {
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try FileManager.default.createDirectory(at: pinnedLayoutUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try encoder.encode(layout).write(to: pinnedLayoutUrl, options: .atomic)
+        } catch {
+            eprint("Failed to save the pinned layout: \(error)")
+        }
+    }
+    let slots = windowSlots(layout)
+    let assignments = Dictionary(uniqueKeysWithValues: slots.enumerated().compactMap { slot, saved in saved.windowId.map { (slot, $0) } })
+    setPinnedLayout(layout, assignments: assignments, isPrimed: true)
+}
+
+@MainActor func unpinLayout() {
+    if !isUnitTest { try? FileManager.default.removeItem(at: pinnedLayoutUrl) }
+    setPinnedLayout(nil, assignments: [:], isPrimed: false)
+}
+
+/// Moves every window of the pinned layout back to its pinned place
+@MainActor func restorePinnedLayout() async {
+    guard var state = pinned else { return }
+    state.assignments = await matchWindows(slots: state.slots, assignments: liveAssignments(state.assignments))
+    state.isPrimed = true
+    pinned = state
+    rebuildTrees(state.layout, state.assignments)
+}
+
+/// Called on every refresh session. Puts reappeared windows (and the rest of their app's windows) back to the pinned places
+@MainActor func applyPinnedLayoutToNewWindows() async {
+    guard var state = pinned, pendingRestore == nil else { return }
+    defer { pinned = state }
+    let assignmentsBefore = liveAssignments(state.assignments)
+    state.assignments = await matchWindows(slots: state.slots, assignments: assignmentsBefore)
+    if !state.isPrimed {
+        state.isPrimed = true
+        return
+    }
+    let newSlots = state.assignments.keys.filter { assignmentsBefore[$0] == nil }
+    if newSlots.isEmpty { return }
+    let families = Set(newSlots.compactMap { appFamily(state.slots[$0].appBundleId) })
+    rebuildTrees(state.layout, state.assignments.filter { families.contains(appFamily(state.slots[$0.key].appBundleId) ?? "") })
 }

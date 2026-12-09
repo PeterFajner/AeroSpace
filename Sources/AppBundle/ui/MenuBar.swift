@@ -37,6 +37,8 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                     Text("Workspaces").font(.caption).foregroundStyle(Color.secondary).padding(.horizontal, 6)
                     TreeMenuView(token: token).environmentObject(viewModel)
                     Divider()
+                    pinnedLayoutButtons(viewModel: viewModel, token: token)
+                    Divider()
                 }
                 Button {
                     NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
@@ -116,6 +118,33 @@ struct MenuRowButtonStyle: ButtonStyle {
                 .foregroundStyle(isHovered || configuration.isPressed ? Color.white : Color.primary)
                 .contentShape(Rectangle())
                 .onHover { isHovered = $0 }
+        }
+    }
+}
+
+@MainActor @ViewBuilder
+private func pinnedLayoutButtons(viewModel: TrayMenuModel, token: RunSessionGuard) -> some View {
+    let run = { (body: @escaping @MainActor () async -> Void) in
+        _ = Task.startUnstructured {
+            try await runLightSession(.menuBarButton, token) { await body() }
+        }
+    }
+    Button {
+        run { await pinCurrentLayout() }
+    } label: {
+        VStack(alignment: .leading) {
+            Text(viewModel.pinnedLayoutDate == nil ? "Pin current layout" : "Re-pin current layout")
+            Text("Windows that reappear, e.g. after reopening an app, go back to their pinned places")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+        }
+    }
+    if let date = viewModel.pinnedLayoutDate {
+        Button("Restore pinned layout (pinned \(date.formatted(date: .abbreviated, time: .shortened)))") {
+            run { await restorePinnedLayout() }
+        }
+        Button("Unpin layout") {
+            run { unpinLayout() }
         }
     }
 }

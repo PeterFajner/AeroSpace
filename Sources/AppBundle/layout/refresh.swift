@@ -42,6 +42,7 @@ func runHeavyCompleteRefreshSession(
             try await refresh()
             gcMonitors()
             await applyPendingLayoutRestore()
+            await applyPinnedLayoutToNewWindows()
 
             updateTrayText()
             scheduleLayoutSave()
