@@ -95,7 +95,13 @@ final class MacWindow: Window {
                     if focus.windowOrNil?.app.pid != app.pid {
                         // Force focus to fix macOS annoyance with focused apps without windows.
                         //   https://github.com/nikitabobko/AeroSpace/issues/65
-                        deadWindowFocus.windowOrNil?.nativeFocus()
+                        if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.pid {
+                            // The user closed the window they were in: hand focus on as before
+                            withBackgroundNativeFocusAllowed { deadWindowFocus.windowOrNil?.nativeFocus() }
+                        } else {
+                            // A background window went away: don't pull the user out of their app
+                            deadWindowFocus.windowOrNil?.nativeFocus()
+                        }
                     }
                 case .macosPopupWindowsContainer, // Don't switch back on popup destruction
                      .workspace, // Workspace is invalid parent for windows

@@ -33,7 +33,7 @@ enum GlobalObserver {
                     {
                         // Force focus
                         _ = w.focusWindow()
-                        w.nativeFocus()
+                        withBackgroundNativeFocusAllowed { w.nativeFocus() }
                     }
                     for app in MacApp.allAppsMap.values {
                         app.nsApp.unhide()
