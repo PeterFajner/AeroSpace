@@ -88,6 +88,8 @@ protocol NativeSpacesApi {
     @MainActor func spaceIds(windowId: UInt32) -> [UInt64]
     /// Returns an error message on failure
     @MainActor func switchToDesktop(_ desktopNumber: Int) -> String?
+    /// Ordinary windows (pid -> window ids) that are on a single user Space that isn't visible
+    @MainActor func windowsOnHiddenSpaces(_ snapshot: NativeSpacesSnapshot) -> [pid_t: Set<UInt32>]
 }
 
 @MainActor var nativeSpacesApi: NativeSpacesApi = isUnitTest ? DisabledNativeSpacesApi() : CgsNativeSpacesApi()
@@ -98,6 +100,7 @@ struct DisabledNativeSpacesApi: NativeSpacesApi {
     func snapshot() -> NativeSpacesSnapshot? { nil }
     func spaceIds(windowId: UInt32) -> [UInt64] { [] }
     func switchToDesktop(_ desktopNumber: Int) -> String? { "Native Spaces are not available" }
+    func windowsOnHiddenSpaces(_ snapshot: NativeSpacesSnapshot) -> [pid_t: Set<UInt32>] { [:] }
 }
 
 final class CgsNativeSpacesApi: NativeSpacesApi {
@@ -137,6 +140,22 @@ final class CgsNativeSpacesApi: NativeSpacesApi {
     func spaceIds(windowId: UInt32) -> [UInt64] {
         guard let raw = CGSCopySpacesForWindows(connection, 0x7, [NSNumber(value: windowId)] as CFArray) as? [NSNumber] else { return [] }
         return raw.map(\.uint64Value)
+    }
+
+    func windowsOnHiddenSpaces(_ snapshot: NativeSpacesSnapshot) -> [pid_t: Set<UInt32>] {
+        let hiddenSpaceIds = snapshot.entries.map(\.slot.spaceId).toSet().subtracting(snapshot.currentSpaceIds)
+        if hiddenSpaceIds.isEmpty { return [:] }
+        let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var result: [pid_t: Set<UInt32>] = [:]
+        for info in infos where (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
+            guard let windowId = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let spaceId = spaceIds(windowId: windowId).singleOrNil(),
+                  hiddenSpaceIds.contains(spaceId)
+            else { continue }
+            result[pid, default: []].insert(windowId)
+        }
+        return result
     }
 
     func switchToDesktop(_ desktopNumber: Int) -> String? {

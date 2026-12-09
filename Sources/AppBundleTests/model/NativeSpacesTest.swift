@@ -8,6 +8,7 @@ final class FakeNativeSpacesApi: NativeSpacesApi {
     var activeSpaceId: UInt64?
     var windowSpaces: [UInt32: [UInt64]] = [:]
     var switchedToDesktops: [Int] = []
+    var hiddenSpaceWindows: [pid_t: Set<UInt32>] = [:]
 
     init(spaces: [UInt64], current: UInt64, fullscreen: [UInt64] = []) {
         displays = []
@@ -31,6 +32,7 @@ final class FakeNativeSpacesApi: NativeSpacesApi {
         switchedToDesktops.append(desktopNumber)
         return nil
     }
+    func windowsOnHiddenSpaces(_ snapshot: NativeSpacesSnapshot) -> [pid_t: Set<UInt32>] { hiddenSpaceWindows }
 }
 
 @MainActor
@@ -319,5 +321,29 @@ final class NativeSpacesTest: XCTestCase {
         config.persistentWorkspaces = ["1", "2", "3", "4", "mail"]
         await sync()
         assertEquals(Workspace.all.map(\.name), ["1", "2", "3"])
+    }
+
+    func testHiddenSpaceWindowDiscoveryBookkeeping() {
+        var discovery = HiddenSpaceWindowDiscovery()
+        let onHiddenSpaces: [pid_t: Set<UInt32>] = [1: [10, 11], 2: [20]]
+        assertEquals(discovery.windowsToLookFor(onHiddenSpaces, known: [11, 20]), [1: [10]])
+
+        discovery.record(lookedFor: [10, 12], found: [12], probedCount: 500)
+        assertTrue(discovery.hasPending)
+        let max = Int(AxElementIdScan.maxElementId)
+        discovery.record(lookedFor: [10], found: [], probedCount: 500 + max - 1)
+        assertEquals(discovery.undiscoverable, [])
+        discovery.record(lookedFor: [10], found: [], probedCount: 500 + max)
+        assertEquals(discovery.undiscoverable, [10])
+        assertFalse(discovery.hasPending)
+        assertEquals(discovery.windowsToLookFor(onHiddenSpaces, known: []), [1: [11], 2: [20]])
+    }
+
+    func testAxElementIdScanWrapsAround() {
+        var scan = AxElementIdScan()
+        let ids = (0 ..< Int(AxElementIdScan.maxElementId) + 2).map { _ in scan.next() }
+        assertEquals(ids.prefix(2), [0, 1])
+        assertEquals(ids.suffix(3), [AxElementIdScan.maxElementId - 1, 0, 1])
+        assertEquals(scan.probedCount, Int(AxElementIdScan.maxElementId) + 2)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import Common
+import PrivateApi
 
 // Potential alternative implementation
 // https://github.com/swiftlang/swift-evolution/blob/main/proposals/0392-custom-actor-executors.md
@@ -12,6 +13,8 @@ final class MacApp: AbstractApp {
     private let axApp: ThreadGuardedValue<AXUIElement>
     private let appAxSubscriptions: ThreadGuardedValue<[AxSubscription]> // keep subscriptions in memory
     private let windows: ThreadGuardedValue<[UInt32: AxWindow]> = .init([:])
+    /// The next AX element id to probe in discoverWindows. See ``AxElementIdScan``
+    private let elementIdScan: ThreadGuardedValue<AxElementIdScan> = .init(AxElementIdScan())
     private var windowsCount = 0
     var lastNativeFocusedWindowId: UInt32? = nil
     private var thread: Thread?
@@ -305,6 +308,40 @@ final class MacApp: AbstractApp {
         return alive
     }
 
+    /// Finds AX elements of the windows (usually on Spaces that aren't visible) by probing AX element ids, like
+    /// alt-tab-macos and yabai do. Every call continues probing where the previous one stopped, within a time budget.
+    /// Returns the ids of the found windows, and the total number of probed element ids so far
+    func discoverWindows(_ windowIds: Set<UInt32>, budget: Duration, _ cm: CancellationMode) async throws -> (found: [UInt32], probedCount: Int) {
+        guard let thread else { return ([], 0) }
+        return try await thread.runInLoop(cm) { [nsApp, windows, elementIdScan] job in
+            var found: [UInt32] = []
+            let deadline = ContinuousClock.now + budget
+            var token = [UInt8](repeating: 0, count: 20)
+            func put(_ value: UInt64, at offset: Int, count: Int) {
+                for i in 0 ..< count { token[offset + i] = UInt8(truncatingIfNeeded: value >> (8 * i)) } // Little-endian
+            }
+            put(UInt64(UInt32(bitPattern: nsApp.processIdentifier)), at: 0, count: 4)
+            put(0x636F_636F, at: 8, count: 4)
+            var scan = elementIdScan.threadGuarded
+            defer { elementIdScan.threadGuarded = scan }
+            while found.count < windowIds.count && ContinuousClock.now < deadline {
+                try job.checkCancellation()
+                put(scan.next(), at: 12, count: 8)
+                guard let element = _AXUIElementCreateWithRemoteToken(Data(token) as CFData),
+                      element.get(Ax.roleAttr) == kAXWindowRole,
+                      let windowId = element.containingWindowId(),
+                      windowIds.contains(windowId),
+                      !found.contains(windowId)
+                else { continue }
+                let isRegistered = windows.threadGuarded[windowId] != nil
+                if try isRegistered || windows.threadGuarded.getOrRegisterAxWindow(windowId: windowId, element, nsApp, job) != nil {
+                    found.append(windowId)
+                }
+            }
+            return (found, scan.probedCount)
+        } ?? ([], 0)
+    }
+
     private func destroy() async {
         _ = await Task.startUnstructured { @MainActor [pid] in _ = MacApp.allAppsMap.removeValue(forKey: pid) }.result
         for (_, job) in setFrameJobs {
@@ -331,6 +368,21 @@ final class MacApp: AbstractApp {
             guard let window = windows.threadGuarded[windowId] else { return }
             try? body(window.ax, job)
         } ?? .cancelled
+    }
+}
+
+struct AxElementIdScan {
+    /// Window elements usually have small ids, but they grow during the app lifetime
+    static let maxElementId: UInt64 = 10000
+    private var cursor: UInt64 = 0
+    private(set) var probedCount = 0
+
+    mutating func next() -> UInt64 {
+        defer {
+            cursor = cursor + 1 >= AxElementIdScan.maxElementId ? 0 : cursor + 1
+            probedCount += 1
+        }
+        return cursor
     }
 }
 

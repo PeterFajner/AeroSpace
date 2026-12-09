@@ -27,6 +27,7 @@ func setUpWorkspacesForTests() {
 
     nativeSpacesApi = DisabledNativeSpacesApi()
     resetNativeSpacesStateForTests()
+    resetHiddenSpaceWindowDiscoveryForTests()
     startLayoutRestore(SavedLayout(workspaces: [])) // Cancel the pending restore of the previous test
     for workspace in Workspace.all {
         workspace.spaceSlot = nil

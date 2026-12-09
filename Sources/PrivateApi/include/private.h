@@ -24,6 +24,9 @@
 // @discardableResult
 // func _AXUIElementGetWindow(_ axUiElement: AXUIElement, _ id: inout CGWindowID) -> AXError
 AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *identifier);
+/// Remote token: pid (4 bytes), 0 (4 bytes), 0x636f636f (4 bytes), AX element id (8 bytes).
+/// Gives access to windows on Spaces that aren't visible, which kAXWindowsAttribute doesn't return
+AXUIElementRef _AXUIElementCreateWithRemoteToken(CFDataRef token) CF_RETURNS_RETAINED;
 
 // SkyLight (CGS) read-only Spaces API. Works with SIP enabled
 typedef int CGSConnectionID;
